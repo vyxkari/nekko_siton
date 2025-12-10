@@ -15,6 +15,7 @@ const Profile: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+  const [paymentUploading, setPaymentUploading] = useState<number | null>(null);
 
   useEffect(() => {
     const fetchProfile = async () => {
@@ -28,16 +29,16 @@ const Profile: React.FC = () => {
           .select("id, name, email, phone, user_type, username, avatar_url")
           .eq("id", userObj.id)
           .single();
-          setProfile(profileData ?? userObj);
-          setFormValues({
-            username: profileData?.username ?? profileData?.name ?? "",
-            email: profileData?.email ?? userObj.email ?? "",
-            phone: profileData?.phone ?? "",
-          });
+        setProfile(profileData ?? userObj);
+        setFormValues({
+          username: profileData?.username ?? profileData?.name ?? "",
+          email: profileData?.email ?? userObj.email ?? "",
+          phone: profileData?.phone ?? "",
+        });
         // Fetch user's bookings
         const { data: bookingsData } = await supabase
           .from("bookings")
-          .select("id, service, date, status, amount")
+          .select("id, service, date, status, amount, payment_proof")
           .eq("email", userObj.email)
           .order("date", { ascending: false });
         setBookings(bookingsData ?? []);
@@ -54,7 +55,8 @@ const Profile: React.FC = () => {
     setUploading(true);
     setUploadError(null);
     try {
-      const filename = `${user.id}_${Date.now()}_${file.name}`;
+      // Use user.id as folder name to comply with RLS
+      const filename = `${user.id}/${Date.now()}_${file.name}`;
       const { data: uploadData, error: uploadErr } = await supabase.storage.from('profile_avatars').upload(filename, file, { upsert: true });
       if (uploadErr) throw uploadErr;
       // Get public URL
@@ -103,13 +105,13 @@ const Profile: React.FC = () => {
       }
 
       // Upsert into profiles table (create or update)
-        const payload = {
+      const payload = {
         id: user.id,
         username: formValues.username,
         email: formValues.email,
         phone: formValues.phone,
       };
-        const { error: upsertErr } = await supabase.from("profiles").upsert(payload);
+      const { error: upsertErr } = await supabase.from("profiles").upsert(payload);
       if (upsertErr) throw upsertErr;
 
       // Refresh profile
@@ -136,6 +138,39 @@ const Profile: React.FC = () => {
     }
   };
 
+  const handlePaymentProofUpload = async (e: React.ChangeEvent<HTMLInputElement>, bookingId: number) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+
+    setPaymentUploading(bookingId);
+    try {
+      // Use user.id as folder name to comply with common RLS policies
+      const filename = `${user.id}/${bookingId}_${Date.now()}_${file.name}`;
+      const { data: uploadData, error: uploadErr } = await supabase.storage.from('booking_proofs').upload(filename, file);
+
+      if (uploadErr) throw uploadErr;
+
+      const { data: urlData } = supabase.storage.from('booking_proofs').getPublicUrl(uploadData.path);
+      const publicUrl = urlData.publicUrl;
+
+      const { error: updateErr } = await supabase
+        .from('bookings')
+        .update({ payment_proof: publicUrl })
+        .eq('id', bookingId);
+
+      if (updateErr) throw updateErr;
+
+      // Update local state
+      setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, payment_proof: publicUrl } : b));
+      alert("Payment proof uploaded successfully!");
+    } catch (err: any) {
+      console.error("Upload error:", err);
+      alert("Failed to upload payment proof: " + (err.message || "Unknown error"));
+    } finally {
+      setPaymentUploading(null);
+    }
+  };
+
   if (loading) return <div className="login-container"><div className="login-form-section"><div className="login-form-container"><p>Loading profile...</p></div></div></div>;
   if (!user) return <div className="login-container"><div className="login-form-section"><div className="login-form-container"><p>Please login to view your profile.</p></div></div></div>;
 
@@ -143,12 +178,12 @@ const Profile: React.FC = () => {
     <div className="login-container">
       <div className="login-form-section">
         <div className="login-form-container">
-          <h2 style={{marginBottom: '1rem'}}>Profile</h2>
+          <h2 style={{ marginBottom: '1rem' }}>Profile</h2>
           {/* Avatar upload */}
-          <div className="form-group" style={{textAlign: 'center'}}>
+          <div className="form-group" style={{ textAlign: 'center' }}>
             <label>Profile Picture</label>
-            <div style={{marginBottom: '0.5rem'}}>
-              <img src={profile?.avatar_url ?? "https://ui-avatars.com/api/?name=" + encodeURIComponent(profile?.username ?? profile?.name ?? "User")} alt="avatar" style={{width: 80, height: 80, borderRadius: '50%', objectFit: 'cover'}} />
+            <div style={{ marginBottom: '0.5rem' }}>
+              <img src={profile?.avatar_url ?? "https://ui-avatars.com/api/?name=" + encodeURIComponent(profile?.username ?? profile?.name ?? "User")} alt="avatar" style={{ width: 80, height: 80, borderRadius: '50%', objectFit: 'cover' }} />
             </div>
             <input type="file" accept="image/*" onChange={handleAvatarUpload} disabled={uploading} />
             {uploadError && <div className="error-message">{uploadError}</div>}
@@ -202,15 +237,46 @@ const Profile: React.FC = () => {
           {/* Booking progress */}
           <div className="form-group">
             <label>Booking Progress</label>
-            <div style={{marginTop: '0.5rem'}}>
+            <div style={{ marginTop: '0.5rem' }}>
               {bookings.length === 0 ? (
                 <span>No bookings yet.</span>
               ) : (
-                <ul style={{listStyle: 'none', padding: 0}}>
+                <ul style={{ listStyle: 'none', padding: 0 }}>
                   {bookings.map((b) => (
-                    <li key={b.id} style={{marginBottom: '0.5rem'}}>
-                      <strong>{b.service}</strong> — {new Date(b.date).toLocaleDateString()}<br />
-                      <span className={`status-badge status-${b.status}`}>{b.status}</span> ₱{b.amount}
+                    <li key={b.id} style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #eee', borderRadius: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                        <strong>{b.service}</strong>
+                        <span className={`status-badge status-${b.status}`}>{b.status}</span>
+                      </div>
+                      <div style={{ fontSize: '0.9rem', color: '#666' }}>
+                        Date: {new Date(b.date).toLocaleDateString()}<br />
+                        Amount: ₱{b.amount}
+                      </div>
+
+                      {b.status === 'confirmed' && !b.payment_proof && (
+                        <div style={{ marginTop: '1rem', padding: '1rem', backgroundColor: '#f9f9f9', borderRadius: '8px' }}>
+                          <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '1rem' }}>Payment Required</h4>
+                          <p style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>
+                            <strong>GCash:</strong> 09982703085 (Nekko Siton)<br />
+                            Please upload your payment screenshot below.
+                          </p>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => handlePaymentProofUpload(e, b.id)}
+                            disabled={paymentUploading === b.id}
+                          />
+                          {paymentUploading === b.id && <span style={{ marginLeft: '0.5rem' }}>Uploading...</span>}
+                        </div>
+                      )}
+
+                      {b.payment_proof && (
+                        <div style={{ marginTop: '0.5rem' }}>
+                          <a href={b.payment_proof} target="_blank" rel="noopener noreferrer" style={{ color: '#4CAF50', fontSize: '0.9rem' }}>
+                            ✓ Payment Proof Uploaded
+                          </a>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>

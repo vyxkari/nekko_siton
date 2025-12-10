@@ -1,6 +1,8 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { supabase } from "../config/supabaseClient";
 import { serviceList } from "../data/services";
+import Calendar from 'react-calendar';
+import 'react-calendar/dist/Calendar.css';
 import "../styles/booking.css";
 
 // Define the shape of the form data
@@ -10,28 +12,54 @@ interface FormData {
   phone: string;
   service: string;
   date: string;
+  timeSlot: string;
   message: string;
-  paymentProof: File | null;
 }
 
 const Booking: React.FC = () => {
   const [step, setStep] = useState(1);
+  const [userId, setUserId] = useState<string | null>(null);
   const [formData, setFormData] = useState<FormData>({
     name: "",
     email: "",
     phone: "",
     service: "",
     date: "",
+    timeSlot: "",
     message: "",
-    paymentProof: null,
   });
   const [errors, setErrors] = useState<Partial<Record<keyof FormData, string>>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string>("");
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Define steps for the progress bar
-  const totalSteps = 4; // 1: Contact, 2: Details, 3: Payment, 4: Success
+  const totalSteps = 4; // 1: Contact, 2: Details, 3: Review, 4: Success
+
+  // Available time slots
+  const timeSlots = [
+    "09:00 AM - 10:00 AM",
+    "10:00 AM - 11:00 AM",
+    "11:00 AM - 12:00 PM",
+    "01:00 PM - 02:00 PM",
+    "02:00 PM - 03:00 PM",
+    "03:00 PM - 04:00 PM",
+    "04:00 PM - 05:00 PM",
+  ];
+
+  useEffect(() => {
+    const fetchUser = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) {
+        setUserId(session.user.id);
+        // Optional: Pre-fill email if available
+        setFormData(prev => ({
+          ...prev,
+          email: session.user.email || prev.email
+        }));
+      }
+    };
+    fetchUser();
+  }, []);
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
@@ -43,36 +71,29 @@ const Booking: React.FC = () => {
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      // Validate file type
-      const validTypes = ["image/jpeg", "image/jpg", "image/png", "image/gif"];
-      if (!validTypes.includes(file.type)) {
-        setErrors({ ...errors, paymentProof: "Please upload a valid image (JPG, PNG, GIF)" });
-        return;
+  // Helper to format date as YYYY-MM-DD for the form data
+  const formatDate = (date: Date) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const handleDateChange = (value: any) => {
+    // value can be a Date, Date[], null, etc. depending on props.
+    // We assume single date selection here.
+    if (value instanceof Date) {
+      setFormData({ ...formData, date: formatDate(value) });
+      if (errors.date) {
+        setErrors({ ...errors, date: undefined });
       }
-
-      // Validate file size (max 5MB)
-      if (file.size > 5 * 1024 * 1024) {
-        setErrors({ ...errors, paymentProof: "File size must be less than 5MB" });
-        return;
-      }
-
-      setFormData({ ...formData, paymentProof: file });
-      setErrors({ ...errors, paymentProof: undefined });
-
-      // Create preview URL
-      const url = URL.createObjectURL(file);
-      setPreviewUrl(url);
     }
   };
 
-  const removeFile = () => {
-    setFormData({ ...formData, paymentProof: null });
-    setPreviewUrl("");
-    if (errors.paymentProof) {
-      setErrors({ ...errors, paymentProof: undefined });
+  const handleTimeSlotSelect = (slot: string) => {
+    setFormData({ ...formData, timeSlot: slot });
+    if (errors.timeSlot) {
+      setErrors({ ...errors, timeSlot: undefined });
     }
   };
 
@@ -105,11 +126,8 @@ const Booking: React.FC = () => {
         currentErrors.date = "Preferred date is required.";
         isValid = false;
       }
-    }
-    // Validation for Step 3 (Payment)
-    else if (step === 3) {
-      if (!formData.paymentProof) {
-        currentErrors.paymentProof = "Please upload your GCash payment proof.";
+      if (!formData.timeSlot) {
+        currentErrors.timeSlot = "Please select a time slot.";
         isValid = false;
       }
     }
@@ -134,18 +152,6 @@ const Booking: React.FC = () => {
       setIsSubmitting(true);
       setSubmitError(null);
 
-      // Create FormData for file upload
-      const submitData = new FormData();
-      submitData.append("name", formData.name);
-      submitData.append("email", formData.email);
-      submitData.append("phone", formData.phone);
-      submitData.append("service", formData.service);
-      submitData.append("date", formData.date);
-      submitData.append("message", formData.message);
-      if (formData.paymentProof) {
-        submitData.append("paymentProof", formData.paymentProof);
-      }
-
       try {
         // determine amount from service selection using serviceList
         const selected = serviceList.find((s) => s.title === formData.service)
@@ -155,29 +161,6 @@ const Booking: React.FC = () => {
           return match ? Number(match[1]) : 0
         }
         const amount = selected ? parseNumber(selected.price) : 0
-
-        // optional upload of payment proof to storage bucket 'booking_proofs'
-        let proofUrl: string | null = null
-        if (formData.paymentProof) {
-          try {
-            const file = formData.paymentProof
-            const filename = `${formData.email || 'anon'}_${Date.now()}_${file.name}`
-            const { data: uploadData, error: uploadErr } = await supabase.storage.from('booking_proofs').upload(filename, file)
-            if (uploadErr) {
-              console.warn('Storage upload failed:', uploadErr)
-            } else {
-              // get public URL (bucket must be configured as public or have appropriate policies)
-              try {
-                const { data: urlData } = supabase.storage.from('booking_proofs').getPublicUrl(uploadData.path)
-                proofUrl = (urlData as any).publicUrl ?? null
-              } catch (uErr) {
-                console.warn('Could not get public url', uErr)
-              }
-            }
-          } catch (err) {
-            console.warn('Payment proof upload error', err)
-          }
-        }
 
         // insert booking into bookings table
         const insertPayload: any = {
@@ -189,8 +172,11 @@ const Booking: React.FC = () => {
           message: formData.message,
           amount,
           status: 'pending',
+          user_id: userId, // Add user_id to payload
         }
-        if (proofUrl) insertPayload.payment_proof = proofUrl
+
+        // Append time slot to message
+        insertPayload.message = `Time Slot: ${formData.timeSlot}\n${formData.message}`;
 
         const { data: insertResult, error: insertErr } = await supabase.from('bookings').insert([insertPayload]).select().single()
         if (insertErr) throw insertErr
@@ -206,16 +192,23 @@ const Booking: React.FC = () => {
     }
   };
 
+  const getServicePrice = () => {
+    const selected = serviceList.find((s) => s.title === formData.service);
+    return selected ? selected.price : "0";
+  };
+
   const renderStepContent = () => {
     switch (step) {
       case 1:
         return (
-          <>
-            <h2 className="step-heading">1. Contact Info</h2>
-            <p className="step-subheading">Tell us how to reach you.</p>
+          <div className="step-grid step-1-grid">
+            <div className="step-header full-width">
+              <h2 className="step-heading">1. Contact Info</h2>
+              <p className="step-subheading">Tell us how to reach you.</p>
+            </div>
 
             {/* Name */}
-            <div className="form-group">
+            <div className="form-group full-width">
               <label>Your Name *</label>
               <input
                 type="text"
@@ -255,16 +248,18 @@ const Booking: React.FC = () => {
               />
               {errors.phone && <p className="error-message">{errors.phone}</p>}
             </div>
-          </>
+          </div>
         );
       case 2:
         return (
-          <>
-            <h2 className="step-heading">2. Service Details</h2>
-            <p className="step-subheading">What are you looking to book?</p>
+          <div className="step-grid step-2-grid">
+            <div className="step-header full-width">
+              <h2 className="step-heading">2. Select a Slot</h2>
+              <p className="step-subheading">Choose your preferred service, date, and time.</p>
+            </div>
 
             {/* Service */}
-            <div className="form-group">
+            <div className="form-group full-width">
               <label>Service *</label>
               <select
                 name="service"
@@ -287,18 +282,39 @@ const Booking: React.FC = () => {
             {/* Date */}
             <div className="form-group">
               <label>Preferred Date *</label>
-              <input
-                type="date"
-                name="date"
-                value={formData.date}
-                onChange={handleChange}
-                required
-              />
+              <div className="calendar-container">
+                <Calendar
+                  onChange={handleDateChange}
+                  value={formData.date ? new Date(formData.date) : new Date()}
+                  minDate={new Date()}
+                  className="custom-calendar"
+                />
+              </div>
+              <input type="hidden" name="date" value={formData.date} />
+              {formData.date && <p className="selected-date">Selected: {formData.date}</p>}
               {errors.date && <p className="error-message">{errors.date}</p>}
             </div>
 
-            {/* Message */}
+            {/* Time Slots */}
             <div className="form-group">
+              <label>Time Slots *</label>
+              <div className="time-slots-grid">
+                {timeSlots.map((slot) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    className={`time-slot-btn ${formData.timeSlot === slot ? "selected" : ""}`}
+                    onClick={() => handleTimeSlotSelect(slot)}
+                  >
+                    {slot}
+                  </button>
+                ))}
+              </div>
+              {errors.timeSlot && <p className="error-message">{errors.timeSlot}</p>}
+            </div>
+
+            {/* Message */}
+            <div className="form-group full-width">
               <label>Additional Notes (optional)</label>
               <textarea
                 name="message"
@@ -308,126 +324,70 @@ const Booking: React.FC = () => {
                 rows={4}
               ></textarea>
             </div>
-          </>
+          </div>
         );
       case 3:
         return (
-          <>
-            <h2 className="step-heading">3. Payment via GCash</h2>
-            <p className="step-subheading">
-              Send your payment and upload the proof.
-              <p>GCASH number: 092172example</p>
-              <p>GCASH name: hello world</p>
-            </p>
-            
-
-            {submitError && <p className="error-message">{submitError}</p>}
-
-            <div className="review-summary">
-              <h3>Booking Summary</h3>
-              <p>
-                <strong>Name:</strong> {formData.name}
-              </p>
-              <p>
-                <strong>Email:</strong> {formData.email}
-              </p>
-              <p>
-                <strong>Phone:</strong> {formData.phone}
-              </p>
-              <p>
-                <strong>Service:</strong> {formData.service || "N/A"}
-              </p>
-              <p>
-                <strong>Date:</strong> {formData.date || "N/A"}
-              </p>
-              {formData.message && (
-                <p>
-                  <strong>Notes:</strong> {formData.message}
-                </p>
-              )}
+          <div className="step-grid step-3-grid">
+            <div className="step-header full-width">
+              <h2 className="step-heading">3. Booking Details</h2>
+              <p className="step-subheading">Please review your appointment details.</p>
             </div>
 
-            {/* GCash Payment Instructions */}
-            <div className="payment-instructions">
-              <h3>GCash Payment Instructions</h3>
-              <div className="gcash-details">
-                <p>
-                  <strong>GCash Number:</strong> 0912 345 6789
-                </p>
-                <p>
-                  <strong>Account Name:</strong> Juan Dela Cruz
-                </p>
-                <p>
-                  <strong>Amount:</strong> See pricing on Services page
-                </p>
+            {submitError && <p className="error-message full-width">{submitError}</p>}
+
+            <div className="booking-summary-card full-width summary-grid">
+              <div className="summary-section">
+                <h3>Selected Service</h3>
+                <p>{formData.service || "N/A"}</p>
+                <p className="note">1x {formData.service} – {getServicePrice()}</p>
               </div>
-              <ol>
-                <li>Open your GCash app</li>
-                <li>Send payment to the number above</li>
-                <li>Take a screenshot of the confirmation</li>
-                <li>Upload the screenshot below</li>
-              </ol>
-            </div>
 
-            {/* File Upload */}
-            <div className="form-group">
-              <label>Upload Payment Proof *</label>
-              <div className="file-upload-container">
-                {!formData.paymentProof ? (
-                  <label className="file-upload-label">
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleFileChange}
-                      className="file-input"
-                    />
-                    <div className="upload-placeholder">
-                      <span className="upload-icon">📤</span>
-                      <p>Click to upload or drag and drop</p>
-                      <p className="upload-hint">PNG, JPG, GIF up to 5MB</p>
-                    </div>
-                  </label>
-                ) : (
-                  <div className="file-preview">
-                    <img src={previewUrl} alt="Payment proof" />
-                    <div className="file-info">
-                      <p className="file-name">{formData.paymentProof.name}</p>
-                      <p className="file-size">
-                        {(formData.paymentProof.size / 1024).toFixed(2)} KB
-                      </p>
-                      <button
-                        type="button"
-                        onClick={removeFile}
-                        className="remove-file-btn"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                )}
+              <div className="summary-section">
+                <h3>Studio Location</h3>
+                <p><strong>Nekko Siton Studio</strong></p>
+                <p>Almaciga Street, Calinan Davao City, Philippines</p>
               </div>
-              {errors.paymentProof && (
-                <p className="error-message">{errors.paymentProof}</p>
-              )}
+
+              <div className="summary-section">
+                <h3>Appointment Date & Time</h3>
+                <p><strong>Date:</strong> {formData.date ? new Date(formData.date).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : "N/A"}</p>
+                <p><strong>Time:</strong> {formData.timeSlot || "N/A"}</p>
+              </div>
+
+              <div className="summary-section">
+                <h3>Additional Notes</h3>
+                <p>{formData.message || "N/A"}</p>
+              </div>
+
+              <div className="summary-section total-amount">
+                <h3>Total Amount</h3>
+                <p className="amount">{getServicePrice()}</p>
+              </div>
+
+              <div className="summary-section support-info">
+                <h3>Need Help?</h3>
+                <p>Contact us at <strong>+63 912 345 6789</strong> or chat with us for assistance.</p>
+              </div>
             </div>
-          </>
+          </div>
         );
       case 4:
         return (
           <div className="success-message">
             <span className="success-icon">🎉</span>
-            <h2 className="step-heading">Booking Confirmed!</h2>
+            <h2 className="step-heading">Booking Submitted!</h2>
             <p className="step-subheading">
               Thank you, <strong>{formData.name}</strong>! Your request for{" "}
               <strong>{formData.service}</strong> on{" "}
-              <strong>{formData.date}</strong> has been received.
+              <strong>{formData.date}</strong> at <strong>{formData.timeSlot}</strong> has been received.
             </p>
             <p>
               We've sent a confirmation email to{" "}
               <strong>{formData.email}</strong> with the next steps.
             </p>
             <p className="success-note">
-              We'll verify your payment and get back to you within 24 hours.
+              Please wait for admin confirmation. Once confirmed, you can proceed with payment in your profile.
             </p>
           </div>
         );
@@ -444,14 +404,13 @@ const Booking: React.FC = () => {
 
   return (
     <div className="booking-page">
-        
-      <div className="booking-container">
+
+      <div className="booking-content">
         <h1 className="booking-title">Book a Session</h1>
         <p className="booking-subtitle">
           Fill out the form and we'll get back to you shortly.
         </p>
-        <div className="booking-form123">
-        <div className="booking-form">
+
         {/* Multi-Step Progress Bar */}
         {step < totalSteps && (
           <div className="progress-container">
@@ -462,13 +421,12 @@ const Booking: React.FC = () => {
               ></div>
             </div>
             <div className="progress-steps">
-              {["Contact", "Details", "Payment", "Finalize"].map(
+              {["Contact", "Select Slot", "Details", "Finalize"].map(
                 (label, index) => (
                   <div
                     key={index}
-                    className={`progress-step-item ${
-                      step >= index + 1 ? "active" : ""
-                    } ${step > index + 1 ? "completed" : ""}`}
+                    className={`progress-step-item ${step >= index + 1 ? "active" : ""
+                      } ${step > index + 1 ? "completed" : ""}`}
                   >
                     <div className="step-circle">{index + 1}</div>
                     <span className="step-label">{label}</span>
@@ -489,6 +447,7 @@ const Booking: React.FC = () => {
                 type="button"
                 onClick={handlePrev}
                 className="action-btn prev-btn"
+                style={{ marginRight: '10px' }}
               >
                 ← Back
               </button>
@@ -508,16 +467,14 @@ const Booking: React.FC = () => {
                 className="action-btn submit-btn"
                 disabled={isSubmitting}
               >
-                {isSubmitting ? "Submitting..." : "Confirm Booking"}
+                {isSubmitting ? "Submitting..." : "Proceed to Pay"}
               </button>
             )}
           </div>
         </form>
       </div>
-      </div>
-      </div>
-      </div>
-    
+    </div>
+
   );
 };
 
